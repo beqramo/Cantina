@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { NextRequest, NextResponse } from 'next/server';
 import sharp from 'sharp';
 import { sendEmail } from '@/lib/email';
@@ -31,10 +32,19 @@ const ALLOWED_TYPES = [
 // Allowed folders (prevent directory traversal)
 const ALLOWED_FOLDERS = ['dish-images', 'request-images'];
 
+// Bundled font so Pango never falls back to a missing system font (tofu boxes).
+// Must be force-included in the serverless bundle via outputFileTracingIncludes.
+const WATERMARK_FONT_FILE = path.join(
+  process.cwd(),
+  'src/app/api/upload-image/watermark-font.ttf',
+);
+const WATERMARK_FONT_FAMILY = 'Noto Sans';
+
 /**
  * Render a "Cantina-ipb" watermark using sharp's native text input (Pango-based).
- * More reliable than SVG <text> which depends on librsvg + fontconfig resolving
- * a generic family — on Vercel/Linux that often falls back to tofu boxes.
+ * Loads a bundled TTF via `fontfile` so rendering does not depend on the
+ * environment having system fonts installed — otherwise Pango/fontconfig
+ * resolves no glyphs and draws tofu boxes (squares) instead of letters.
  * Returns null if text rendering is unavailable in the environment.
  */
 async function renderWatermark(targetWidth: number): Promise<Buffer | null> {
@@ -43,6 +53,8 @@ async function renderWatermark(targetWidth: number): Promise<Buffer | null> {
     const buf = await sharp({
       text: {
         text: '<span foreground="#ffffffcc" weight="bold">Cantina-ipb</span>',
+        font: WATERMARK_FONT_FAMILY,
+        fontfile: WATERMARK_FONT_FILE,
         rgba: true,
         width: targetWidth,
         align: 'left',

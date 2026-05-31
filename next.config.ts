@@ -5,6 +5,11 @@ const withNextIntl = createNextIntlPlugin('./src/i18n.ts');
 import type { NextConfig } from 'next';
 
 const nextConfig: NextConfig = {
+  // Ensure the watermark font ships with the upload-image serverless function,
+  // otherwise sharp/Pango has no font and renders tofu boxes on Vercel.
+  outputFileTracingIncludes: {
+    '/api/upload-image': ['./src/app/api/upload-image/watermark-font.ttf'],
+  },
   images: {
     remotePatterns: [
       {
