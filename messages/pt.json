@@ -2,6 +2,7 @@
   "Navigation": {
     "home": "Início",
     "topDishes": "Pratos Top",
+    "leaderboard": "Classificação",
     "about": "Sobre",
     "rules": "Regras",
     "admin": "Admin",
@@ -9,7 +10,10 @@
     "logout": "Sair",
     "dashboard": "Painel",
     "approvals": "Aprovações",
-    "orderNow": "Encomendar"
+    "orderNow": "Encomendar",
+    "rebuildLeaderboard": "Reconstruir classificação",
+    "rebuildLeaderboardSuccess": "Classificação reconstruída",
+    "rebuildLeaderboardError": "Falha ao reconstruir a classificação"
   },
   "Home": {
     "subtitle": "Descobre e avalia pratos da cantina da universidade IPB",
@@ -52,6 +56,15 @@
     "rank": "Posição",
     "filterByCategory": "Filtrar por categoria",
     "allCategories": "Todas as Categorias"
+  },
+  "Leaderboard": {
+    "title": "Maiores Contribuidores",
+    "description": "Uma classificação dos membros da comunidade que mais fotos de pratos partilharam. Cada imagem que carregas e que é aprovada vale um ponto — as colunas mostram os teus envios por categoria do menu, e o Total é o que define a tua posição.",
+    "uploads": "{count, plural, =1 {# envio} other {# envios}}",
+    "contributor": "Contribuidor",
+    "total": "Total",
+    "updatedDaily": "Atualizado uma vez por dia",
+    "empty": "Ainda não há contribuidores"
   },
   "Admin": {
     "addDish": "Adicionar Prato",

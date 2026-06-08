@@ -24,6 +24,7 @@ export function Header() {
     ? [
         { href: '/', label: t('home') },
         { href: '/top-dishes', label: t('topDishes') },
+        { href: '/leaderboard', label: t('leaderboard') },
         { href: '/about', label: t('about') },
         { href: '/rules', label: t('rules') },
       ]

@@ -202,6 +202,15 @@ service cloud.firestore {
       allow delete: if isAuthenticated();
     }
 
+    // Stats collection (e.g. the single `leaderboard` doc of upload counters)
+    match /stats/{doc} {
+      // Public can read the leaderboard
+      allow read: if true;
+      // Live counter increments come from the authenticated admin browser;
+      // the rebuild route uses the Admin SDK, which bypasses these rules.
+      allow write: if isAuthenticated();
+    }
+
     // Deny all other collections
     match /{document=**} {
       allow read, write: if false;

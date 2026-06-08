@@ -2,6 +2,7 @@
   "Navigation": {
     "home": "Home",
     "topDishes": "Top Dishes",
+    "leaderboard": "Leaderboard",
     "about": "About",
     "rules": "Rules",
     "admin": "Admin",
@@ -9,7 +10,10 @@
     "logout": "Logout",
     "dashboard": "Dashboard",
     "approvals": "Approvals",
-    "orderNow": "Order Now"
+    "orderNow": "Order Now",
+    "rebuildLeaderboard": "Rebuild leaderboard",
+    "rebuildLeaderboardSuccess": "Leaderboard rebuilt",
+    "rebuildLeaderboardError": "Failed to rebuild leaderboard"
   },
   "Home": {
     "subtitle": "Discover and rate dishes from the IPB university canteen",
@@ -52,6 +56,15 @@
     "rank": "Rank",
     "filterByCategory": "Filter by category",
     "allCategories": "All Categories"
+  },
+  "Leaderboard": {
+    "title": "Top Contributors",
+    "description": "A ranking of the community members who've shared the most dish photos. Every image you upload that gets approved earns you a point — the columns break your uploads down by menu category, and Total is what decides your rank.",
+    "uploads": "{count, plural, =1 {# upload} other {# uploads}}",
+    "contributor": "Contributor",
+    "total": "Total",
+    "updatedDaily": "Updated once a day",
+    "empty": "No contributors yet"
   },
   "Admin": {
     "addDish": "Add Dish",

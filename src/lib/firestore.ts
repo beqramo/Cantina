@@ -14,8 +14,15 @@ import {
   QueryConstraint,
   startAfter,
   QueryDocumentSnapshot,
+  setDoc,
+  increment,
 } from 'firebase/firestore';
 import { db } from '@/lib/firebase-client';
+import {
+  nicknameKey,
+  LEADERBOARD_COLLECTION,
+  LEADERBOARD_DOC_ID,
+} from './leaderboard';
 import {
   Dish,
   DishCategory,
@@ -1447,9 +1454,52 @@ export async function approvePendingDishImage(
       pendingImages: updatedPendingImages,
       updatedAt: Timestamp.now(),
     });
+
+    // Leaderboard: credit the uploader, but only when this image is *newly*
+    // approved (re-approving an already-approved URL must not double count) and
+    // a nickname was provided. Best-effort and decoupled from the approval above
+    // so it can never block or fail the approval flow.
+    const isNewApproval = !existingImages.includes(imageUrl);
+    if (isNewApproval && nickname) {
+      void adjustLeaderboardCount(
+        nickname,
+        data.category as string | undefined,
+        1,
+      );
+    }
   } catch (error) {
     console.error('Error approving pending dish image:', error);
     throw error;
+  }
+}
+
+/**
+ * Best-effort upload-counter adjustment for the single `stats/leaderboard` doc.
+ * NEVER throws — a failure here (e.g. the `stats` rule not yet deployed, no
+ * network, or no nickname) must not break the image approval/delete flow. Any
+ * resulting drift is reconciled by the daily/manual leaderboard rebuild.
+ */
+async function adjustLeaderboardCount(
+  nickname: string | undefined,
+  category: string | undefined,
+  delta: 1 | -1,
+): Promise<void> {
+  try {
+    if (!db || !nickname) return;
+    const key = nicknameKey(nickname);
+    if (!key) return;
+    const statsRef = doc(db, LEADERBOARD_COLLECTION, LEADERBOARD_DOC_ID);
+    const entry: Record<string, unknown> = { uploadCount: increment(delta) };
+    // Only (re)write the display name when crediting, never when debiting.
+    if (delta > 0) entry.nickname = nickname.trim();
+    if (category) entry.byCategory = { [category]: increment(delta) };
+    await setDoc(
+      statsRef,
+      { counts: { [key]: entry }, updatedAt: Timestamp.now() },
+      { merge: true },
+    );
+  } catch (err) {
+    console.warn('Leaderboard count update skipped:', err);
   }
 }
 
@@ -1523,6 +1573,13 @@ export async function deleteApprovedDishImage(
     const wasPrimary = data.imageUrl === imageUrl || existingImages[0] === imageUrl;
     const newPrimary = updatedImages[0] || '';
 
+    // Resolve the uploader of the image being removed so we can decrement their
+    // leaderboard count. Falls back to the legacy single-image field when the
+    // deleted image was the primary and predates the per-URL nickname map.
+    const deletedNickname =
+      existingNicknames[imageUrl] ||
+      (wasPrimary ? data.imageProviderNickname : undefined);
+
     const updates: Record<string, unknown> = {
       images: updatedImages,
       imageNicknames: updatedNicknames,
@@ -1536,6 +1593,16 @@ export async function deleteApprovedDishImage(
     }
 
     await updateDoc(dishRef, updates);
+
+    // Leaderboard: debit the uploader. Best-effort and decoupled so a failure
+    // here can never block the image deletion.
+    if (deletedNickname) {
+      void adjustLeaderboardCount(
+        deletedNickname,
+        data.category as string | undefined,
+        -1,
+      );
+    }
 
     // Best-effort: also delete the underlying file from Cloud Storage.
     deleteImageFromStorage(imageUrl).catch(() => {});

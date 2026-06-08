@@ -19,6 +19,9 @@ export const CACHE_KEYS = {
   // Pending dish requests
   DISH_REQUESTS_PENDING: 'dish-requests:pending',
 
+  // Top-uploaders leaderboard (single stats/leaderboard doc)
+  LEADERBOARD: 'stats:leaderboard',
+
   // Menu queries
   MENU_BY_DATE: (date: string) => `menu:${date}`,
   MENU_CURRENT: 'menu:current',
