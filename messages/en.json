@@ -63,6 +63,8 @@
     "uploads": "{count, plural, =1 {# upload} other {# uploads}}",
     "contributor": "Contributor",
     "total": "Total",
+    "other": "Other",
+    "otherNote": "“Other” counts uploads on dishes that weren't categorised yet — they move into a category once the dish is added to a menu.",
     "updatedDaily": "Updated once a day",
     "empty": "No contributors yet"
   },

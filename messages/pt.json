@@ -63,6 +63,8 @@
     "uploads": "{count, plural, =1 {# envio} other {# envios}}",
     "contributor": "Contribuidor",
     "total": "Total",
+    "other": "Outros",
+    "otherNote": "“Outros” conta envios em pratos que ainda não tinham categoria — passam para uma categoria assim que o prato é adicionado a um menu.",
     "updatedDaily": "Atualizado uma vez por dia",
     "empty": "Ainda não há contribuidores"
   },

@@ -23,6 +23,17 @@ function rankLabel(rank: number) {
   return rank;
 }
 
+// Uploads not attributed to any of the standard menu categories (e.g. dishes
+// with no category yet). Surfaced as an "Other" column so every row's category
+// cells sum exactly to its Total.
+function otherCount(entry: LeaderboardEntry): number {
+  const known = DISH_CATEGORIES.reduce(
+    (sum, c) => sum + (entry.byCategory?.[c] || 0),
+    0,
+  );
+  return Math.max(0, entry.uploadCount - known);
+}
+
 export default function LeaderboardPage() {
   const t = useTranslations();
   const { translateCategory } = useTranslateData();
@@ -52,6 +63,13 @@ export default function LeaderboardPage() {
     const start = (currentPage - 1) * PER_PAGE;
     return entries.slice(start, start + PER_PAGE);
   }, [entries, currentPage]);
+
+  // Only show the "Other" column when someone actually has uncategorized
+  // uploads — computed over ALL entries so the columns stay stable across pages.
+  const showOther = useMemo(
+    () => (entries || []).some((e) => otherCount(e) > 0),
+    [entries],
+  );
 
   const initialSkeletons = useMemo(() => [1, 2, 3, 4, 5], []);
 
@@ -116,6 +134,16 @@ export default function LeaderboardPage() {
                           {translateCategory(category)}
                         </th>
                       ))}
+                      {showOther && (
+                        <th
+                          title={t('Leaderboard.otherNote')}
+                          className='py-2.5 px-2 text-center font-medium whitespace-nowrap'>
+                          {t('Leaderboard.other')}
+                          <span className='ml-0.5 cursor-help text-muted-foreground/60'>
+                            *
+                          </span>
+                        </th>
+                      )}
                       <th className='py-2.5 pl-2 pr-3 text-center font-semibold whitespace-nowrap'>
                         {t('Leaderboard.total')}
                       </th>
@@ -150,6 +178,21 @@ export default function LeaderboardPage() {
                               </td>
                             );
                           })}
+                          {showOther &&
+                            (() => {
+                              const n = otherCount(entry);
+                              return (
+                                <td className='py-2.5 px-2 text-center tabular-nums'>
+                                  {n > 0 ? (
+                                    n
+                                  ) : (
+                                    <span className='text-muted-foreground/40'>
+                                      –
+                                    </span>
+                                  )}
+                                </td>
+                              );
+                            })()}
                           <td className='py-2.5 pl-2 pr-3 text-center font-semibold tabular-nums'>
                             {entry.uploadCount}
                           </td>
@@ -159,6 +202,12 @@ export default function LeaderboardPage() {
                   </tbody>
                 </table>
               </div>
+
+              {showOther && (
+                <p className='mt-2 text-xs text-muted-foreground'>
+                  * {t('Leaderboard.otherNote')}
+                </p>
+              )}
 
               {totalPages > 1 && (
                 <div className='flex items-center justify-center gap-4 mt-6'>
