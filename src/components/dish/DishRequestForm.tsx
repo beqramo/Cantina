@@ -15,7 +15,12 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { uploadImage } from '@/lib/storage';
+import {
+  postFormWithProgress,
+  prepareImageForUpload,
+  UploadProgress,
+} from '@/lib/storage';
+import { UploadProgressBar } from '@/components/ui/UploadProgressBar';
 import { DishCategory, DishTag } from '@/types';
 import { useTranslations } from 'next-intl';
 import { DISH_CATEGORIES } from '@/lib/constants';
@@ -54,6 +59,8 @@ export function DishRequestForm({
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
   const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
+  const [turnstileResetKey, setTurnstileResetKey] = useState(0);
+  const [progress, setProgress] = useState<UploadProgress | null>(null);
 
   // Turnstile callbacks
   const handleTurnstileVerify = useCallback((token: string) => {
@@ -169,39 +176,32 @@ export function DishRequestForm({
         localStorage.setItem(STORAGE_KEYS.NICKNAME, data.nickname.trim());
       }
 
-      // Upload image if provided
-      let imageUrl: string | null = null;
+      // Photo and request go in ONE call: a Turnstile token is single-use,
+      // so sending it to two endpoints made the second always fail.
+      const formData = new FormData();
+      formData.append('name', data.name);
+      if (category) formData.append('category', category as DishCategory);
+      formData.append('tags', JSON.stringify(selectedTags));
+      formData.append('requestedBy', userId);
+      if (data.nickname?.trim()) {
+        formData.append('nickname', data.nickname.trim());
+      }
+      if (turnstileToken) formData.append('turnstileToken', turnstileToken);
       if (imageFile) {
-        imageUrl = await uploadImage(imageFile, {
-          isRequest: true,
-          turnstileToken: turnstileToken || undefined,
-          dishName: data.name,
-          nickname: data.nickname?.trim(),
-        });
+        setProgress({ stage: 'preparing', percent: 0 });
+        formData.append(
+          'image',
+          await prepareImageForUpload(imageFile, setProgress),
+        );
       }
 
-      // Create request via API (handles notification server-side)
-      const response = await fetch('/api/dishes/request', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          name: data.name,
-          imageUrl,
-          category: (category as DishCategory) || null,
-          tags: selectedTags,
-          requestedBy: userId,
-          nickname: data.nickname?.trim() || undefined,
-          turnstileToken,
-        }),
-      });
-
-      if (!response.ok) {
-        throw new Error('Failed to create dish request');
-      }
-
-      const { id: dishId } = await response.json();
+      const result = await postFormWithProgress<{ id?: string }>(
+        '/api/dishes/request',
+        formData,
+        imageFile ? setProgress : undefined,
+      );
+      const dishId = result.id;
+      if (!dishId) throw new Error('Failed to create dish request');
 
       // Log dish request success
       if (analytics) {
@@ -237,8 +237,12 @@ export function DishRequestForm({
         });
       }
       setError(err instanceof Error ? err.message : 'An error occurred');
+      setProgress(null);
     } finally {
       setLoading(false);
+      // Turnstile tokens are single-use: get a fresh one for any retry.
+      setTurnstileToken(null);
+      setTurnstileResetKey((k) => k + 1);
     }
   };
 
@@ -353,8 +357,11 @@ export function DishRequestForm({
         onVerify={handleTurnstileVerify}
         onError={handleTurnstileError}
         onExpire={handleTurnstileError}
+        resetKey={turnstileResetKey}
         theme='auto'
       />
+
+      <UploadProgressBar progress={progress} />
 
       <div className='flex gap-2 justify-end'>
         <Button type='submit' disabled={loading}>

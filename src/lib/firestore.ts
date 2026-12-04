@@ -989,46 +989,6 @@ export async function getMenusByDateRange(
   }
 }
 
-export async function updateMenuItemImage(
-  menuId: string,
-  mealType: MealType,
-  category: DishCategory,
-  imageUrl: string,
-  nickname?: string,
-): Promise<void> {
-  if (!db) throw new Error('Firebase not initialized');
-
-  try {
-    const menuRef = doc(db, 'menus', menuId);
-    const menuDoc = await getDoc(menuRef);
-
-    if (!menuDoc.exists()) {
-      throw new Error('Menu not found');
-    }
-
-    const data = menuDoc.data();
-    const mealItems = { ...data[mealType] };
-    const updatePayload: any = {
-      ...mealItems[category],
-      imageUrl,
-      imagePendingApproval: true,
-    };
-    if (nickname) {
-      updatePayload.imageProviderNickname = nickname;
-    }
-
-    mealItems[category] = updatePayload;
-
-    await updateDoc(menuRef, {
-      [mealType]: mealItems,
-      updatedAt: Timestamp.now(),
-    });
-  } catch (error) {
-    console.error('Error updating menu item image:', error);
-    throw error;
-  }
-}
-
 export async function setMenuItemImagePending(
   menuId: string,
   mealType: MealType,
@@ -1060,6 +1020,15 @@ export async function setMenuItemImagePending(
     console.error('Error setting menu item image pending:', error);
     throw error;
   }
+}
+
+/** True if any lunch/dinner item still has an image awaiting review. */
+function menuHasPendingImages(data: DocumentData): boolean {
+  return (['lunch', 'dinner'] as const).some((meal) =>
+    Object.values((data[meal] || {}) as Record<string, any>).some(
+      (item) => item?.imageUrl && item?.imagePendingApproval === true,
+    ),
+  );
 }
 
 export async function rejectMenuItemImage(
@@ -1094,6 +1063,7 @@ export async function rejectMenuItemImage(
 
     await updateDoc(menuRef, {
       [mealType]: mealItems,
+      hasPendingImages: menuHasPendingImages({ ...data, [mealType]: mealItems }),
       updatedAt: Timestamp.now(),
     });
   } catch (error) {
@@ -1129,6 +1099,7 @@ export async function approveMenuItemImage(
 
     await updateDoc(menuRef, {
       [mealType]: mealItems,
+      hasPendingImages: menuHasPendingImages({ ...data, [mealType]: mealItems }),
       updatedAt: Timestamp.now(),
     });
 
@@ -1195,8 +1166,11 @@ export async function getMenusWithPendingImages(): Promise<
   if (!db) return [];
 
   try {
-    const menusRef = collection(db, 'menus');
-    const querySnapshot = await getDocs(menusRef);
+    // Only menus flagged by the upload API — avoids downloading every menu
+    // ever created on each page load.
+    const querySnapshot = await getDocs(
+      query(collection(db, 'menus'), where('hasPendingImages', '==', true)),
+    );
     const results: Array<{
       menu: Menu;
       mealType: MealType;
@@ -1297,47 +1271,6 @@ export function hasDeviceUploadedDishImage(dishId: string): boolean {
 }
 
 /**
- * Add a pending image to a dish (uploaded by guest user)
- */
-export async function addPendingDishImage(
-  dishId: string,
-  imageUrl: string,
-  nickname?: string,
-): Promise<void> {
-  if (!db) throw new Error('Firebase not initialized');
-
-  try {
-    const dishRef = doc(db, 'dishes', dishId);
-    const dishDoc = await getDoc(dishRef);
-
-    if (!dishDoc.exists()) {
-      throw new Error('Dish not found');
-    }
-
-    const data = dishDoc.data();
-    const deviceId = getDeviceId();
-    const existingPendingImages = data.pendingImages || [];
-
-    // Allow multiple pending images from the same device
-    // Users can upload multiple images while waiting for approval
-    const newPendingImage = {
-      imageUrl,
-      uploadedAt: Timestamp.now(),
-      deviceId,
-      nickname: nickname || undefined,
-    };
-
-    await updateDoc(dishRef, {
-      pendingImages: [...existingPendingImages, newPendingImage],
-      updatedAt: Timestamp.now(),
-    });
-  } catch (error) {
-    console.error('Error adding pending dish image:', error);
-    throw error;
-  }
-}
-
-/**
  * Get all dishes with pending images
  */
 export async function getDishesWithPendingImages(): Promise<
@@ -1349,8 +1282,11 @@ export async function getDishesWithPendingImages(): Promise<
   if (!db) return [];
 
   try {
-    const dishesRef = collection(db, 'dishes');
-    const querySnapshot = await getDocs(dishesRef);
+    // Only dishes whose pendingImages array is non-empty (uses the automatic
+    // single-field index) instead of downloading the whole collection.
+    const querySnapshot = await getDocs(
+      query(collection(db, 'dishes'), where('pendingImages', '!=', [])),
+    );
     const results: Array<{
       dish: Dish;
       pendingImage: PendingDishImage;

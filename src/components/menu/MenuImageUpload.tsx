@@ -11,8 +11,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { uploadImage } from '@/lib/storage';
-import { updateMenuItemImage } from '@/lib/firestore';
+import { uploadImage, UploadProgress } from '@/lib/storage';
+import { UploadProgressBar } from '@/components/ui/UploadProgressBar';
 import { Menu, MealType, DishCategory } from '@/types';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { useTranslations } from 'next-intl';
@@ -39,12 +39,15 @@ export function MenuImageUpload({
 }: MenuImageUploadProps) {
   const t = useTranslations('Menu');
   const tCommon = useTranslations('Common');
+  const tUpload = useTranslations('Upload');
   const [imageFile, setImageFile] = useState<File | null>(null);
   const [imagePreview, setImagePreview] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [nickname, setNickname] = useState<string>('');
   const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
+  const [turnstileResetKey, setTurnstileResetKey] = useState(0);
+  const [progress, setProgress] = useState<UploadProgress | null>(null);
 
   // Load saved nickname
   useEffect(() => {
@@ -124,6 +127,7 @@ export function MenuImageUpload({
 
     setLoading(true);
     setError(null);
+    setProgress({ stage: 'preparing', percent: 0 });
 
     if (analytics) {
       logEvent(analytics, 'upload_image_start', {
@@ -137,28 +141,14 @@ export function MenuImageUpload({
       const dishNameForNotification =
         menu?.[mealType]?.[category]?.dishName || `${category} (${mealType})`;
 
-      // Log what will be sent for easier debugging in production
-      console.log(
-        '[MenuImageUpload] Sending notification for:',
-        dishNameForNotification,
-      );
-
-      // Upload image with Turnstile token and dish name for server notifications
+      // The server stores the image, queues it on the menu item for admin
+      // review and only then emails the admin.
       const imageUrl = await uploadImage(imageFile, {
-        isRequest: false,
         turnstileToken: turnstileToken || undefined,
-        dishName: dishNameForNotification,
         nickname: nickname.trim(),
+        target: { type: 'menu', menuId: menu.id, mealType, category },
+        onProgress: setProgress,
       });
-
-      // Update menu item
-      await updateMenuItemImage(
-        menu.id,
-        mealType,
-        category,
-        imageUrl,
-        nickname.trim() || undefined,
-      );
 
       // Save nickname to localStorage if provided
       if (nickname.trim()) {
@@ -192,14 +182,18 @@ export function MenuImageUpload({
       }
 
       // Reset form
+      // Let the user see "Done!" for a beat before the dialog closes.
+      await new Promise((r) => setTimeout(r, 600));
       setImageFile(null);
       setImagePreview(null);
+      setProgress(null);
       onSuccess();
       onClose();
     } catch (err) {
       const errorMessage =
         err instanceof Error ? err.message : tCommon('error');
       setError(errorMessage);
+      setProgress(null);
 
       if (analytics) {
         logEvent(analytics, 'upload_image_error', {
@@ -210,6 +204,9 @@ export function MenuImageUpload({
       }
     } finally {
       setLoading(false);
+      // Turnstile tokens are single-use: get a fresh one for any retry.
+      setTurnstileToken(null);
+      setTurnstileResetKey((k) => k + 1);
     }
   };
 
@@ -292,7 +289,10 @@ export function MenuImageUpload({
             onError={handleTurnstileError}
             onExpire={handleTurnstileError}
             theme='auto'
+            resetKey={turnstileResetKey}
           />
+
+          <UploadProgressBar progress={progress} />
 
           <div className='flex gap-2 justify-end'>
             <Button
@@ -306,7 +306,7 @@ export function MenuImageUpload({
               type='button'
               onClick={handleSubmit}
               disabled={loading || !imageFile}>
-              {loading ? tCommon('loading') : t('upload') || 'Upload'}
+              {loading ? tUpload('uploadingButton') : t('upload') || 'Upload'}
             </Button>
           </div>
         </div>

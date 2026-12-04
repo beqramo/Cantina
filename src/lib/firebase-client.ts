@@ -2,6 +2,7 @@ import { initializeApp, getApps, getApp, FirebaseApp } from 'firebase/app';
 import { getAuth, Auth } from 'firebase/auth';
 import {
   getFirestore,
+  initializeFirestore,
   enableIndexedDbPersistence,
   Firestore,
 } from 'firebase/firestore';
@@ -37,7 +38,14 @@ function initializeFirebase() {
   if (!app) {
     app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
     auth = getAuth(app);
-    db = getFirestore(app);
+    try {
+      // Drop `undefined` fields instead of rejecting the whole write
+      // (e.g. an optional nickname left blank).
+      db = initializeFirestore(app, { ignoreUndefinedProperties: true });
+    } catch {
+      // Already initialised (e.g. hot reload)
+      db = getFirestore(app);
+    }
     storage = getStorage(app);
 
     // Initialize Analytics only on the client side

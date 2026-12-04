@@ -111,13 +111,25 @@ class RateLimiter {
 // Adjust these values based on your expected traffic
 
 /**
- * Rate limiter for image uploads
- * Default: 10 uploads per minute per IP
+ * Rate limiter for image uploads (per IP, per serverless instance).
+ * Kept generous on purpose: most visitors are on the campus/canteen Wi-Fi and
+ * share one public IP, so a low per-IP limit blocks many different people at
+ * once. Turnstile is the real abuse guard; this only stops floods.
  */
 export const uploadRateLimiter = new RateLimiter({
-  limit: 4,
+  limit: 30,
   windowSeconds: 60,
   identifier: 'upload',
+});
+
+/**
+ * Rate limiter for new dish requests (per IP). Separate from uploads so a
+ * request with a photo no longer burns two upload slots.
+ */
+export const requestRateLimiter = new RateLimiter({
+  limit: 15,
+  windowSeconds: 60,
+  identifier: 'dish-request',
 });
 
 /**

@@ -41,6 +41,11 @@ interface TurnstileProps {
   language?: string;
   /** Additional CSS classes */
   className?: string;
+  /**
+   * Change this value to get a fresh token. Turnstile tokens are single-use,
+   * so bump it after every submit attempt (success or failure).
+   */
+  resetKey?: number;
 }
 
 /**
@@ -68,6 +73,7 @@ export function Turnstile({
   size = 'normal',
   language,
   className = '',
+  resetKey = 0,
 }: TurnstileProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const widgetIdRef = useRef<string | null>(null);
@@ -136,6 +142,22 @@ export function Turnstile({
       }
     };
   }, [siteKey, renderWidget, onVerify]);
+
+  useEffect(() => {
+    if (resetKey === 0) return;
+    if (!siteKey) {
+      if (process.env.NODE_ENV === 'development') onVerify('dev-mode-token');
+      return;
+    }
+    if (widgetIdRef.current && window.turnstile) {
+      try {
+        window.turnstile.reset(widgetIdRef.current);
+      } catch {
+        renderWidget();
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resetKey]);
 
   // If not configured, show nothing (or a placeholder in dev)
   if (!siteKey) {

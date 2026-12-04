@@ -11,7 +11,6 @@ import {
   getDishesWithPendingImages,
   approvePendingDishImage,
   rejectPendingDishImage,
-  getDishById,
 } from '@/lib/firestore';
 import { MealType, DishCategory, Menu, PendingDishImage, Dish } from '@/types';
 import { Button } from '@/components/ui/button';
@@ -398,9 +397,12 @@ export function ApprovalList() {
   const tMenu = useTranslations('Menu');
 
   useEffect(() => {
-    loadRequests();
-    loadMenuImages();
-    loadDishImages();
+    // All three sections load in parallel; the spinner waits for all of them
+    // so the page doesn't render as "empty" and then pop content in.
+    Promise.all([loadRequests(), loadMenuImages(), loadDishImages()]).finally(
+      () => setLoading(false),
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const loadRequests = async () => {
@@ -422,48 +424,28 @@ export function ApprovalList() {
   };
 
   const loadDishImages = async () => {
-    setLoading(true);
     try {
       const pending = await getDishesWithPendingImages();
-      // Group by dish ID to show all pending images for each dish
+      // Group by dish. The query already returns the full dish document, so
+      // no per-dish refetch is needed.
       const grouped = new Map<
         string,
         { dish: Dish; pendingImages: PendingDishImage[] }
       >();
-
       for (const item of pending) {
-        if (!grouped.has(item.dish.id)) {
-          // Fetch full dish data to get all pending images
-          const fullDish = await getDishById(item.dish.id);
-          if (fullDish && fullDish.pendingImages) {
-            grouped.set(item.dish.id, {
-              dish: fullDish,
-              pendingImages: fullDish.pendingImages,
-            });
-          } else {
-            grouped.set(item.dish.id, {
-              dish: item.dish,
-              pendingImages: [item.pendingImage],
-            });
-          }
+        const existing = grouped.get(item.dish.id);
+        if (existing) {
+          existing.pendingImages.push(item.pendingImage);
         } else {
-          // Add this pending image if not already included
-          const existing = grouped.get(item.dish.id)!;
-          if (
-            !existing.pendingImages.some(
-              (img) => img.imageUrl === item.pendingImage.imageUrl,
-            )
-          ) {
-            existing.pendingImages.push(item.pendingImage);
-          }
+          grouped.set(item.dish.id, {
+            dish: item.dish,
+            pendingImages: [item.pendingImage],
+          });
         }
       }
-
       setDishImages(Array.from(grouped.values()));
     } catch (error) {
       console.error('Error loading dish images:', error);
-    } finally {
-      setLoading(false);
     }
   };
 

@@ -127,7 +127,6 @@
     "badgeNonProfit": "100% Sem fins lucrativos",
     "instagramFollow": "Seguir no Instagram"
   },
-
   "ThankYou": {
     "thankYouTitle": "Obrigado — a tua contribuição conta!",
     "dishApproved": "O teu prato \"{dish}\" foi aprovado e adicionado.",
@@ -256,5 +255,13 @@
     "#picante": "#picante",
     "#gluten-free": "#sem-glúten",
     "#lactose-free": "#sem-lactose"
+  },
+  "Upload": {
+    "preparing": "A preparar a foto…",
+    "uploading": "A enviar…",
+    "processing": "A otimizar e guardar…",
+    "done": "Concluído!",
+    "uploadingButton": "A enviar…",
+    "keepOpen": "Por favor, mantenha esta janela aberta."
   }
 }

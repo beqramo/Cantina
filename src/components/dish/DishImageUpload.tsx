@@ -12,11 +12,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { uploadImage } from '@/lib/storage';
-import {
-  addPendingDishImage,
-  hasDeviceUploadedDishImage,
-} from '@/lib/firestore';
+import { uploadImage, UploadProgress } from '@/lib/storage';
+import { UploadProgressBar } from '@/components/ui/UploadProgressBar';
 import { Dish } from '@/types';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { useTranslations } from 'next-intl';
@@ -41,6 +38,7 @@ export function DishImageUpload({
 }: DishImageUploadProps) {
   const t = useTranslations('Dish');
   const tCommon = useTranslations('Common');
+  const tUpload = useTranslations('Upload');
   const tMenu = useTranslations('Menu');
   const [imageFile, setImageFile] = useState<File | null>(null);
   const [imagePreview, setImagePreview] = useState<string | null>(null);
@@ -48,6 +46,8 @@ export function DishImageUpload({
   const [error, setError] = useState<string | null>(null);
   const [nickname, setNickname] = useState<string>('');
   const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
+  const [turnstileResetKey, setTurnstileResetKey] = useState(0);
+  const [progress, setProgress] = useState<UploadProgress | null>(null);
 
   // Turnstile callbacks
   const handleTurnstileVerify = useCallback((token: string) => {
@@ -129,6 +129,7 @@ export function DishImageUpload({
 
     setLoading(true);
     setError(null);
+    setProgress({ stage: 'preparing', percent: 0 });
 
     // Log upload start
     if (analytics) {
@@ -139,20 +140,14 @@ export function DishImageUpload({
     }
 
     try {
-      // Upload image with Turnstile token and metadata for notification
+      // The server stores the image, adds it to the dish's pendingImages and
+      // only then emails the admin — so every email has a pending item.
       const imageUrl = await uploadImage(imageFile, {
-        isRequest: false,
         turnstileToken: turnstileToken || undefined,
-        dishName: dish.name,
         nickname: nickname.trim(),
+        target: { type: 'dish', dishId: dish.id },
+        onProgress: setProgress,
       });
-
-      // Add pending image to dish
-      await addPendingDishImage(
-        dish.id,
-        imageUrl,
-        nickname.trim() || undefined,
-      );
 
       // Save nickname to localStorage if provided
       if (nickname.trim()) {
@@ -182,9 +177,11 @@ export function DishImageUpload({
         });
       }
 
-      // Reset form
+      // Let the user see "Done!" for a beat before the dialog closes.
+      await new Promise((r) => setTimeout(r, 600));
       setImageFile(null);
       setImagePreview(null);
+      setProgress(null);
       onSuccess();
       onClose();
     } catch (err) {
@@ -197,8 +194,12 @@ export function DishImageUpload({
         });
       }
       setError(err instanceof Error ? err.message : tCommon('error'));
+      setProgress(null);
     } finally {
       setLoading(false);
+      // Turnstile tokens are single-use: get a fresh one for any retry.
+      setTurnstileToken(null);
+      setTurnstileResetKey((k) => k + 1);
     }
   };
 
@@ -281,7 +282,10 @@ export function DishImageUpload({
             onError={handleTurnstileError}
             onExpire={handleTurnstileError}
             theme='auto'
+            resetKey={turnstileResetKey}
           />
+
+          <UploadProgressBar progress={progress} />
 
           <div className='flex gap-2 justify-end'>
             <Button
@@ -295,7 +299,7 @@ export function DishImageUpload({
               type='button'
               onClick={handleSubmit}
               disabled={loading || !imageFile}>
-              {loading ? tCommon('loading') : t('upload') || 'Upload'}
+              {loading ? tUpload('uploadingButton') : t('upload') || 'Upload'}
             </Button>
           </div>
         </div>

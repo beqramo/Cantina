@@ -1,9 +1,9 @@
-import path from 'node:path';
 import { NextRequest, NextResponse } from 'next/server';
-import sharp from 'sharp';
+import { FieldPath, FieldValue, Timestamp } from 'firebase-admin/firestore';
 import { sendEmail } from '@/lib/email';
 import { ImageUploadEmail } from '@/components/emails/ImageUploadEmail';
-import { adminStorage } from '@/lib/firebase-admin';
+import { adminDb } from '@/lib/firebase-admin';
+import { verifyAuthToken } from '@/lib/auth-server';
 import {
   uploadRateLimiter,
   getClientIP,
@@ -13,261 +13,207 @@ import {
   detectSuspiciousRequest,
 } from '@/lib/rate-limit';
 import { verifyTurnstileToken, isTurnstileConfigured } from '@/lib/turnstile';
+import {
+  ALLOWED_FOLDERS,
+  UploadError,
+  UploadFolder,
+  deleteStoredImage,
+  processAndStoreImage,
+} from '@/lib/image-upload-server';
 
-// Max output size in bytes (500KB)
-const MAX_OUTPUT_SIZE = 500 * 1024;
-// Max width for images
-const MAX_WIDTH = 1200;
-// Max input size (10MB)
-const MAX_INPUT_SIZE = 10 * 1024 * 1024;
-// Allowed input MIME types
-const ALLOWED_TYPES = [
-  'image/jpeg',
-  'image/jpg',
-  'image/png',
-  'image/webp',
-  'image/heic',
-  'image/heif',
-];
-// Allowed folders (prevent directory traversal)
-const ALLOWED_FOLDERS = ['dish-images', 'request-images'];
+const MEAL_TYPES = ['lunch', 'dinner'] as const;
+const CATEGORIES = [
+  'Sugestão do Chefe',
+  'Dieta Mediterrânica',
+  'Alternativa',
+  'Vegetariana',
+] as const;
+const DOC_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
-// Bundled font so Pango never falls back to a missing system font (tofu boxes).
-// Must be force-included in the serverless bundle via outputFileTracingIncludes.
-const WATERMARK_FONT_FILE = path.join(
-  process.cwd(),
-  'src/app/api/upload-image/watermark-font.ttf',
-);
-const WATERMARK_FONT_FAMILY = 'Noto Sans';
+type Target =
+  | { type: 'dish'; dishId: string }
+  | {
+      type: 'menu';
+      menuId: string;
+      mealType: (typeof MEAL_TYPES)[number];
+      category: (typeof CATEGORIES)[number];
+    }
+  | null;
 
-/**
- * Render a "Cantina-ipb" watermark using sharp's native text input (Pango-based).
- * Loads a bundled TTF via `fontfile` so rendering does not depend on the
- * environment having system fonts installed — otherwise Pango/fontconfig
- * resolves no glyphs and draws tofu boxes (squares) instead of letters.
- * Returns null if text rendering is unavailable in the environment.
- */
-async function renderWatermark(targetWidth: number): Promise<Buffer | null> {
-  try {
-    // Width determines text rendered size — Pango auto-sizes to fit.
-    const buf = await sharp({
-      text: {
-        text: '<span foreground="#ffffffcc" weight="bold">Cantina-ipb</span>',
-        font: WATERMARK_FONT_FAMILY,
-        fontfile: WATERMARK_FONT_FILE,
-        rgba: true,
-        width: targetWidth,
-        align: 'left',
-      },
-    })
-      .png()
-      .toBuffer();
-    return buf;
-  } catch (err) {
-    console.warn(
-      '[Image Compression] Watermark text rendering unavailable, skipping watermark:',
-      err instanceof Error ? err.message : err,
-    );
-    return null;
+function str(formData: FormData, key: string): string {
+  const v = formData.get(key);
+  return typeof v === 'string' ? v.trim() : '';
+}
+
+function parseTarget(formData: FormData): Target {
+  const type = str(formData, 'target');
+  if (!type) return null;
+  if (type === 'dish') {
+    const dishId = str(formData, 'dishId');
+    if (!DOC_ID.test(dishId)) throw new UploadError('Invalid dish');
+    return { type, dishId };
   }
+  if (type === 'menu') {
+    const menuId = str(formData, 'menuId');
+    const mealType = str(formData, 'mealType');
+    const category = str(formData, 'category');
+    if (
+      !DOC_ID.test(menuId) ||
+      !(MEAL_TYPES as readonly string[]).includes(mealType) ||
+      !(CATEGORIES as readonly string[]).includes(category)
+    ) {
+      throw new UploadError('Invalid menu item');
+    }
+    return {
+      type,
+      menuId,
+      mealType: mealType as (typeof MEAL_TYPES)[number],
+      category: category as (typeof CATEGORIES)[number],
+    };
+  }
+  throw new UploadError('Invalid upload target');
+}
+
+/** Resolve the display name and confirm the target exists before uploading. */
+async function resolveTargetName(target: NonNullable<Target>) {
+  if (target.type === 'dish') {
+    const snap = await adminDb.collection('dishes').doc(target.dishId).get();
+    if (!snap.exists) throw new UploadError('Dish not found', 404);
+    return (snap.get('name') as string) || 'Dish';
+  }
+  const snap = await adminDb.collection('menus').doc(target.menuId).get();
+  const item = snap.exists
+    ? snap.get(new FieldPath(target.mealType, target.category))
+    : undefined;
+  if (!item) throw new UploadError('Menu item not found', 404);
+  return (item.dishName as string) || `${target.category} (${target.mealType})`;
+}
+
+function pendingDishImage(imageUrl: string, deviceId: string, nickname: string) {
+  return {
+    imageUrl,
+    uploadedAt: Timestamp.now(),
+    deviceId: deviceId || 'unknown',
+    ...(nickname ? { nickname } : {}),
+  };
 }
 
 /**
- * Compress image using sharp with iterative quality reduction
- * Adds a "cantina-ipb" watermark to the bottom-left corner
- * Ensures output is under MAX_OUTPUT_SIZE
+ * Record the upload so it shows up in the admin approvals queue.
+ * Done here with the Admin SDK (not from the browser) so the email is only
+ * sent once the pending record really exists.
  */
-async function compressImage(
-  buffer: Buffer,
-  _mimeType: string,
-): Promise<{ buffer: Buffer; mimeType: string }> {
-  let sharpInstance = sharp(buffer);
-
-  // Get image metadata
-  const metadata = await sharpInstance.metadata();
-
-  // Resize if needed
-  if (metadata.width && metadata.width > MAX_WIDTH) {
-    sharpInstance = sharpInstance.resize(MAX_WIDTH, undefined, {
-      withoutEnlargement: true,
-      fit: 'inside',
-    });
+async function registerPending(
+  target: NonNullable<Target>,
+  imageUrl: string,
+  deviceId: string,
+  nickname: string,
+): Promise<void> {
+  if (target.type === 'dish') {
+    // arrayUnion avoids lost updates when two people upload at once.
+    await adminDb
+      .collection('dishes')
+      .doc(target.dishId)
+      .update({
+        pendingImages: FieldValue.arrayUnion(
+          pendingDishImage(imageUrl, deviceId, nickname),
+        ),
+        updatedAt: Timestamp.now(),
+      });
+    return;
   }
 
-  // Build a watermark sized roughly to ~25% of the final image width
-  const watermarkWidth = Math.max(
-    180,
-    Math.floor((metadata.width || MAX_WIDTH) * 0.25),
-  );
-  const watermarkBuffer = await renderWatermark(watermarkWidth);
+  const menuRef = adminDb.collection('menus').doc(target.menuId);
+  await adminDb.runTransaction(async (tx) => {
+    const snap = await tx.get(menuRef);
+    const itemPath = new FieldPath(target.mealType, target.category);
+    const item = snap.exists ? snap.get(itemPath) : undefined;
+    if (!item) throw new UploadError('Menu item not found', 404);
 
-  // Apply watermark - do this before compression. If rendering fails, skip silently.
-  if (watermarkBuffer) {
-    sharpInstance = sharpInstance.composite([
-      {
-        input: watermarkBuffer,
-        gravity: 'southwest',
-        blend: 'over',
-      },
-    ]);
-  }
+    // The menu item only holds one image. If it already has one (pending or
+    // approved) and is linked to a dish, queue the new upload on the dish
+    // instead of overwriting — otherwise the earlier image silently vanishes.
+    if (item.imageUrl && item.dishId && DOC_ID.test(item.dishId)) {
+      const dishRef = adminDb.collection('dishes').doc(item.dishId);
+      const dishSnap = await tx.get(dishRef);
+      if (dishSnap.exists) {
+        tx.update(dishRef, {
+          pendingImages: FieldValue.arrayUnion(
+            pendingDishImage(imageUrl, deviceId, nickname),
+          ),
+          updatedAt: Timestamp.now(),
+        });
+        return;
+      }
+    }
 
-  // Output format - prefer webp for best compression
-  const outputMimeType = 'image/webp';
-
-  // Start with quality 85 and reduce until size is acceptable
-  let quality = 85;
-  let compressedBuffer: Buffer;
-
-  while (quality >= 20) {
-    compressedBuffer = await sharpInstance
-      .clone()
-      .webp({
-        quality,
-        effort: 6, // Higher effort = better compression
-        smartSubsample: true,
-      })
-      .toBuffer();
-
-    console.log(
-      `[Image Compression] Quality: ${quality}, Size: ${(
-        compressedBuffer.length / 1024
-      ).toFixed(1)}KB`,
+    tx.update(
+      menuRef,
+      new FieldPath(target.mealType, target.category, 'imageUrl'),
+      imageUrl,
+      new FieldPath(target.mealType, target.category, 'imagePendingApproval'),
+      true,
+      new FieldPath(target.mealType, target.category, 'imageProviderNickname'),
+      nickname || FieldValue.delete(),
+      'hasPendingImages',
+      true,
+      'updatedAt',
+      Timestamp.now(),
     );
-
-    if (compressedBuffer.length <= MAX_OUTPUT_SIZE) {
-      return { buffer: compressedBuffer, mimeType: outputMimeType };
-    }
-
-    // Reduce quality by 10% for next iteration
-    quality -= 10;
-  }
-
-  // If still too large, try more aggressive resize
-  const currentMetadata = await sharp(buffer).metadata();
-  if (currentMetadata.width && currentMetadata.width > 800) {
-    sharpInstance = sharp(buffer).resize(800, undefined, {
-      withoutEnlargement: true,
-      fit: 'inside',
-    });
-
-    // Re-apply watermark on smaller image (rerender at the smaller width)
-    const smallerWatermark = await renderWatermark(200);
-    if (smallerWatermark) {
-      sharpInstance = sharpInstance.composite([
-        {
-          input: smallerWatermark,
-          gravity: 'southwest',
-          blend: 'over',
-        },
-      ]);
-    }
-
-    compressedBuffer = await sharpInstance
-      .webp({
-        quality: 60,
-        effort: 6,
-        smartSubsample: true,
-      })
-      .toBuffer();
-
-    console.log(
-      `[Image Compression] Aggressive resize, Size: ${(
-        compressedBuffer.length / 1024
-      ).toFixed(1)}KB`,
-    );
-
-    if (compressedBuffer.length <= MAX_OUTPUT_SIZE) {
-      return { buffer: compressedBuffer, mimeType: outputMimeType };
-    }
-  }
-
-  // Final attempt with very aggressive settings
-  const finalWatermark = await renderWatermark(160);
-  let finalInstance = sharp(buffer).resize(600, undefined, {
-    withoutEnlargement: true,
-    fit: 'inside',
   });
-  if (finalWatermark) {
-    finalInstance = finalInstance.composite([
-      {
-        input: finalWatermark,
-        gravity: 'southwest',
-        blend: 'over',
-      },
-    ]);
-  }
-  compressedBuffer = await finalInstance
-    .webp({
-      quality: 40,
-      effort: 6,
-      smartSubsample: true,
-    })
-    .toBuffer();
-
-  console.log(
-    `[Image Compression] Final attempt, Size: ${(
-      compressedBuffer.length / 1024
-    ).toFixed(1)}KB`,
-  );
-
-  return { buffer: compressedBuffer, mimeType: outputMimeType };
 }
 
 export async function POST(request: NextRequest) {
   const clientIP = getClientIP(request);
 
-  // ===== SECURITY CHECK 1: Rate Limiting =====
-  const rateLimitResult = uploadRateLimiter.check(clientIP);
-  if (!rateLimitResult.success) {
+  // Signed-in admins (session cookie) skip the captcha and the rate limit.
+  const isAdmin = request.cookies.has('firebase-auth-token')
+    ? !!(await verifyAuthToken())
+    : false;
+
+  const rateLimitResult = isAdmin ? null : uploadRateLimiter.check(clientIP);
+  if (rateLimitResult && !rateLimitResult.success) {
     console.warn(`[Image Upload] Rate limit exceeded for IP: ${clientIP}`);
     return rateLimitExceededResponse(rateLimitResult);
   }
+  const headers = rateLimitResult ? rateLimitHeaders(rateLimitResult) : {};
+  const fail = (error: string, status: number) =>
+    NextResponse.json({ error }, { status, headers });
 
-  // ===== SECURITY CHECK 2: Origin Validation (CSRF prevention) =====
   if (!validateOrigin(request)) {
     console.warn(`[Image Upload] Invalid origin from IP: ${clientIP}`);
-    return NextResponse.json(
-      { error: 'Invalid request origin' },
-      { status: 403, headers: rateLimitHeaders(rateLimitResult) },
-    );
+    return fail('Invalid request origin', 403);
   }
 
-  // ===== SECURITY CHECK 3: Suspicious Request Detection =====
   const suspiciousCheck = detectSuspiciousRequest(request);
   if (suspiciousCheck.suspicious) {
     console.warn(
       `[Image Upload] Suspicious request from ${clientIP}: ${suspiciousCheck.reason}`,
     );
-    // Don't outright block, but log for monitoring
-    // In production, you might want to add additional verification here
   }
 
+  let storedPath: string | null = null;
   try {
     const formData = await request.formData();
-    const file = formData.get('image') as File | null;
-    const folder = (formData.get('folder') as string) || 'dish-images';
-    const turnstileToken = formData.get('turnstile-token') as string | null;
-    const internalApiKey = formData.get('internal-api-key') as string | null;
+    const file = formData.get('image');
+    const folder = (str(formData, 'folder') || 'dish-images') as UploadFolder;
+    const nickname = str(formData, 'nickname').slice(0, 60);
+    const deviceId = str(formData, 'deviceId').slice(0, 100);
 
-    // ===== SECURITY CHECK 4: Turnstile CAPTCHA Verification =====
     // Internal API key bypasses Turnstile (for scripts/server-side uploads)
+    const internalApiKey = str(formData, 'internal-api-key');
     const hasValidInternalKey =
-      process.env.INTERNAL_UPLOAD_API_KEY &&
+      !!process.env.INTERNAL_UPLOAD_API_KEY &&
       internalApiKey === process.env.INTERNAL_UPLOAD_API_KEY;
 
-    if (hasValidInternalKey) {
-      console.log('[Image Upload] Using internal API key - skipping Turnstile');
-    } else if (isTurnstileConfigured()) {
+    if (!isAdmin && !hasValidInternalKey && isTurnstileConfigured()) {
+      const turnstileToken = str(formData, 'turnstile-token');
       if (!turnstileToken) {
-        return NextResponse.json(
-          {
-            error: 'Verification required. Please complete the security check.',
-          },
-          { status: 400, headers: rateLimitHeaders(rateLimitResult) },
+        return fail(
+          'Verification required. Please complete the security check.',
+          400,
         );
       }
-
       const turnstileResult = await verifyTurnstileToken(
         turnstileToken,
         clientIP,
@@ -276,159 +222,44 @@ export async function POST(request: NextRequest) {
         console.warn(
           `[Image Upload] Turnstile verification failed for IP: ${clientIP}`,
         );
-        return NextResponse.json(
-          { error: turnstileResult.error || 'Verification failed' },
-          { status: 403, headers: rateLimitHeaders(rateLimitResult) },
-        );
+        return fail(turnstileResult.error || 'Verification failed', 403);
       }
     }
 
-    if (!file) {
-      return NextResponse.json(
-        { error: 'No image provided' },
-        { status: 400, headers: rateLimitHeaders(rateLimitResult) },
-      );
-    }
+    if (!(file instanceof File)) return fail('No image provided', 400);
 
-    // ===== SECURITY CHECK 5: Folder Validation (prevent directory traversal) =====
     if (!ALLOWED_FOLDERS.includes(folder)) {
       console.warn(
         `[Image Upload] Invalid folder attempt: ${folder} from IP: ${clientIP}`,
       );
-      return NextResponse.json(
-        { error: 'Invalid upload folder' },
-        { status: 400, headers: rateLimitHeaders(rateLimitResult) },
-      );
+      return fail('Invalid upload folder', 400);
     }
 
-    // Validate file type
-    const fileType = file.type.toLowerCase();
-    const fileName = file.name.toLowerCase();
-    const isValidType =
-      ALLOWED_TYPES.includes(fileType) ||
-      fileName.endsWith('.heic') ||
-      fileName.endsWith('.heif');
+    const target = parseTarget(formData);
+    const targetName = target ? await resolveTargetName(target) : null;
 
-    if (!isValidType) {
-      return NextResponse.json(
-        {
-          error:
-            'Invalid image type. Please upload a JPEG, PNG, WebP, or HEIC image.',
-        },
-        { status: 400, headers: rateLimitHeaders(rateLimitResult) },
-      );
+    const stored = await processAndStoreImage(file, folder);
+    storedPath = stored.path;
+
+    if (target) {
+      await registerPending(target, stored.url, deviceId, nickname);
     }
+    storedPath = null; // saved and referenced — keep it
 
-    // Validate file size (max 10MB input)
-    if (file.size > MAX_INPUT_SIZE) {
-      return NextResponse.json(
-        {
-          error:
-            'Image file is too large. Please use an image smaller than 10MB.',
-        },
-        { status: 400, headers: rateLimitHeaders(rateLimitResult) },
-      );
-    }
-
-    // Convert file to buffer
-    const arrayBuffer = await file.arrayBuffer();
-    const inputBuffer = Buffer.from(arrayBuffer);
-
-    console.log(
-      `[Image Upload] Original size: ${(inputBuffer.length / 1024).toFixed(
-        1,
-      )}KB from IP: ${clientIP}`,
-    );
-
-    // ===== SECURITY CHECK 5: Deep Image Validation =====
-    // Verify the file is actually a valid image by parsing it with sharp
-    // This catches malicious files with spoofed MIME types
-    try {
-      const metadata = await sharp(inputBuffer).metadata();
-      if (!metadata.format || !metadata.width || !metadata.height) {
-        throw new Error('Invalid image data');
-      }
-      // Additional sanity checks
-      if (metadata.width > 10000 || metadata.height > 10000) {
-        return NextResponse.json(
-          { error: 'Image dimensions are too large' },
-          { status: 400, headers: rateLimitHeaders(rateLimitResult) },
-        );
-      }
-    } catch {
-      console.warn(`[Image Upload] Invalid image content from IP: ${clientIP}`);
-      return NextResponse.json(
-        {
-          error:
-            'Invalid image file. The file appears to be corrupted or not a valid image.',
-        },
-        { status: 400, headers: rateLimitHeaders(rateLimitResult) },
-      );
-    }
-
-    // Compress image
-    const { buffer: compressedBuffer, mimeType: outputMimeType } =
-      await compressImage(inputBuffer, fileType);
-
-    const compressionRatio = (
-      (1 - compressedBuffer.length / inputBuffer.length) *
-      100
-    ).toFixed(1);
-    console.log(
-      `[Image Upload] Compressed: ${(inputBuffer.length / 1024).toFixed(
-        1,
-      )}KB → ${(compressedBuffer.length / 1024).toFixed(
-        1,
-      )}KB (${compressionRatio}% reduction)`,
-    );
-
-    // Generate unique filename
-    const timestamp = Date.now();
-    const randomId = Math.random().toString(36).substring(2, 9);
-    const extension = outputMimeType === 'image/webp' ? 'webp' : 'jpg';
-    const filename = `${folder}/${timestamp}_${randomId}.${extension}`;
-
-    // Get the bucket
-    const bucket = adminStorage.bucket(
-      process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET,
-    );
-    const fileRef = bucket.file(filename);
-
-    // Upload to Firebase Storage
-    await fileRef.save(compressedBuffer, {
-      metadata: {
-        contentType: outputMimeType,
-        metadata: {
-          originalName: file.name,
-          originalSize: inputBuffer.length.toString(),
-          compressedSize: compressedBuffer.length.toString(),
-        },
-      },
-    });
-
-    // Make the file publicly accessible
-    await fileRef.makePublic();
-
-    // Get the public URL
-    const publicUrl = `https://storage.googleapis.com/${bucket.name}/${filename}`;
-
-    const dishName = formData.get('dishName') as string | null;
-    const nickname = formData.get('nickname') as string | null;
-
-    if (dishName) {
+    // Notify only for public submissions that are now actually queued.
+    const dishName = targetName || str(formData, 'dishName');
+    if (target && !isAdmin && dishName) {
       try {
-        console.log(`[Image Upload] Sending email for: ${dishName}`);
         await sendEmail({
           subject: `New Image Upload for: ${dishName}`,
           react: (
             <ImageUploadEmail
               dishName={dishName}
               nickname={nickname || undefined}
-              imageUrl={publicUrl}
+              imageUrl={stored.url}
             />
           ),
         });
-        console.log('[Image Upload] Email sent successfully');
       } catch (err) {
         console.error('[Image Upload] Failed to send notification:', err);
       }
@@ -437,22 +268,16 @@ export async function POST(request: NextRequest) {
     return NextResponse.json(
       {
         success: true,
-        url: publicUrl,
-        originalSize: inputBuffer.length,
-        compressedSize: compressedBuffer.length,
+        url: stored.url,
+        originalSize: stored.originalSize,
+        compressedSize: stored.compressedSize,
       },
-      { headers: rateLimitHeaders(rateLimitResult) },
+      { headers },
     );
   } catch (error) {
+    if (storedPath) await deleteStoredImage(storedPath);
+    if (error instanceof UploadError) return fail(error.message, error.status);
     console.error('[Image Upload] Error:', error);
-    return NextResponse.json(
-      {
-        error:
-          error instanceof Error
-            ? error.message
-            : 'Failed to upload image. Please try again.',
-      },
-      { status: 500, headers: rateLimitHeaders(rateLimitResult) },
-    );
+    return fail('Failed to upload image. Please try again.', 500);
   }
 }

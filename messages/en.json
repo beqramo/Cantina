@@ -255,5 +255,13 @@
     "#picante": "#spicy",
     "#gluten-free": "#gluten-free",
     "#lactose-free": "#lactose-free"
+  },
+  "Upload": {
+    "preparing": "Preparing photo…",
+    "uploading": "Uploading…",
+    "processing": "Optimizing & saving…",
+    "done": "Done!",
+    "uploadingButton": "Uploading…",
+    "keepOpen": "Please keep this window open."
   }
 }
